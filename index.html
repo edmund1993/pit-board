@@ -739,6 +739,7 @@ function backup(){
   <p class="muted" style="margin-top:0">Levels and card counts were loaded from your Google Sheet and game screenshots (latest ${SEED.date}). Reloading replaces what's here with those numbers.</p>
   <button class="btn" id="rl">Reload levels from sheet</button>`:""}
   <h3>Start over</h3><button class="btn warn" id="rs">Reset all data</button><span id="rsc"></span></div>
+  ${syncPanel()}
   <div class="panel"><h2>About & credits</h2>
     <p style="margin-top:0">Pit Board was inspired by <a href="https://rmlrace.github.io/pitwall-companion/" style="color:var(--accent2)">PitWall Companion</a> — the original companion app, and the first source of the track key stats.</p>
     <p>Thanks to the <b>F1 Clash 2026 Resource Sheet v1.0 by TR The Flash</b> — the starting card levels, the team-score formula and many layout ideas came from it.</p></div>`;
@@ -749,7 +750,104 @@ function backup(){
   $("#fi").onchange=e=>{const f=e.target.files[0];if(f)f.text().then(restore);};
   if($("#rl"))$("#rl").onclick=e=>{const b=e.target;if(!b.dataset.sure){b.dataset.sure=1;b.textContent="Tap again to replace your levels";return;}seeded(S);save();toast("Levels reloaded");render();};
   $("#rs").onclick=()=>{$("#rsc").innerHTML=` <button class="btn warn" id="rs2">Yes, erase everything</button>`;$("#rs2").onclick=()=>{S=structuredClone(DEF_STATE);S.dataV=DATA_V;S.ui.tab="data";save();buildCards();toast("Reset");render();};};
+  syncHooks();
 }
+/* ---------- Google Sheet sync (website version) ----------
+   The web link and secret code live in their own localStorage key, never in S, so backup codes don't carry them.
+   GET <url>?key=<code>&action=races&since=<last id> -> {ok, races:[{id,date,test,track,variant,cars:[{slot,driver,rarity,boost,laps:[{lap,start,end,comp,push_s,neutral_s,conserve_s,pit,sc}]}]}]} */
+const SYNC_KEY="pitboard.sync";
+const SYNC={load(){try{return JSON.parse(localStorage.getItem(SYNC_KEY))||{};}catch(e){return {};}},save(o){try{localStorage.setItem(SYNC_KEY,JSON.stringify(o));}catch(e){}}};
+let syncPending=null; // last fetched batch awaiting review
+const TRACK_ALIAS={"Americas":"Austin","Hermanos":"Mexico City","Hermanos Rodriguez":"Mexico City","Villeneuve":"Montréal","Montreal":"Montréal","Redbull":"Spielberg","Red Bull Ring":"Spielberg","Interlagos":"São Paulo","Sao Paulo":"São Paulo","Marina Bay":"Singapore","Yas Marina":"Abu Dhabi","Bahrain":"Sakhir","Azerbaijan":"Baku","Losail":"Qatar","Lusail":"Qatar","UK":"Silverstone","Great Britain":"Silverstone","Spain":"Barcelona"};
+const RAR_GROUP={"signature":"Signature Collection","sig":"Signature Collection","paddock picks: turbo":"Paddock Picks: Turbo","turbo":"Paddock Picks: Turbo","pp turbo":"Paddock Picks: Turbo","paddock picks":"Paddock Picks","pp":"Paddock Picks"};
+const fold=s=>String(s||"").normalize("NFD").replace(/[\u0300-\u036f]/g,"").toLowerCase().trim();
+function syncTrack(t){t=String(t||"").replace(/\s*\(.*\)\s*$/,"").trim();if(fold(t)==="unknown")return null;if(TYRES[t])return t;if(TRACK_ALIAS[t])return TRACK_ALIAS[t];const f=fold(t);const k=Object.keys(TYRES).find(x=>fold(x)===f)||Object.keys(TRACK_ALIAS).find(x=>fold(x)===f);return k?(TYRES[k]?k:TRACK_ALIAS[k]):null;}
+function syncDriver(name,rar){
+  const r=String(rar||"").trim(),g=RAR_GROUP[fold(r)]||(["Common","Rare","Epic","Legendary"].find(x=>fold(x)===fold(r)))||r;
+  const f=fold(name).replace(/^[a-z]{1,2}\.\s*/,""),pool=CARDS.filter(c=>c.k==="d"&&c.g===g);
+  return pool.find(c=>fold(c.n)===fold(name))||pool.find(c=>fold(c.n).endsWith(" "+f))||null;}
+function lapStyle(l){const p=+l.push_s||0,n=+l.neutral_s||0,c=+l.conserve_s||0;if(p>5&&p>=c)return "Attack";if(c>n)return "Conserve";return "Neutral";}
+const median=a=>{const s=[...a].sort((x,y)=>x-y),m=s.length>>1;return s.length?(s.length%2?s[m]:(s[m-1]+s[m])/2):null;};
+function analyseRace(r){
+  const out={id:String(r.id||""),date:r.date||"",test:!!r.test,trackRaw:r.track,track:syncTrack(r.track),cars:[],laps:[],problems:[]};
+  if(!out.track)out.problems.push(fold(r.track)==="unknown"?"track not named yet":`track “${r.track}” not recognised`);
+  for(const car of r.cars||[]){
+    const c=syncDriver(car.driver,car.rarity),bn=car.boost&&car.boost!=="none"?String(car.boost):null;
+    const bo=bn?BOOSTS.find(b=>fold(b.n)===fold(bn)):null,info={name:car.driver,rar:car.rarity,card:c,boost:bn,boostObj:bo,used:0};
+    if(!c)out.problems.push(fold(car.driver)==="unknown"||fold(car.rarity)==="unknown"?"driver not named yet":`driver “${car.driver}” (${car.rarity||"?"}) not found`);else if(!(S.cards[c.id]||{}).l)out.problems.push(`${c.n} (${c.r}) has no level set in Pit Board`);
+    if(bn&&(fold(bn)==="unknown"||!bo))out.problems.push(`boost “${bn}” ${fold(bn)==="unknown"?"not named yet":"not in Pit Board"}`);
+    out.cars.push(info);
+    if(!c||!(S.cards[c.id]||{}).l||!out.track||(bn&&!bo))continue;
+    const tm=drvTM(c),tu=boostTU(bo),d=TYRES[out.track];
+    for(const l of car.laps||[]){
+      const st=lapStyle(l),s=+l.start,e=+l.end,comp=String(l.comp||"").toUpperCase()[0];
+      const why=l.lap<=1?"lap 1":l.pit?"pit lap":l.sc?"safety car":!(s>e)?"no wear":e<=0?"ran to 0%":!d.r[comp]?"tyre unknown":st!=="Neutral"?st:"";
+      if(why)continue;
+      const range=d.r[comp][T_STYLE.indexOf("Neutral")],k=(s-e)/100*range/tmFactor(tm+tu);
+      out.laps.push({k,drv:c.n,card:c.g,lvl:(S.cards[c.id]||{}).l||0,tm,comp,style:"Neutral",before:s,after:e,range,boost:bn,boostOn:!!bo,boostTU:tu,tmUsed:tm+tu,lap:l.lap});info.used++;}
+  }
+  out.k=median(out.laps.map(x=>x.k));
+  if(!out.laps.length&&!out.problems.length)out.problems.push("no clean Neutral laps to use");
+  return out;}
+async function syncFetch(){
+  const cfg=SYNC.load();if(!cfg.url||!cfg.key)throw new Error("Enter the web link and secret code first.");
+  if(!/^https:\/\/script\.google(usercontent)?\.com\//.test(cfg.url))throw new Error("The web link should start with https://script.google.com/");
+  const get=async params=>{const u=new URL(cfg.url);u.searchParams.set("key",cfg.key);u.searchParams.set("action","races");for(const[k,v]of Object.entries(params))u.searchParams.set(k,v);
+    let res;try{res=await fetch(u.toString(),{redirect:"follow",cache:"no-store"});}catch(e){throw new Error(location.protocol==="https:"&&!/github\.io$/.test(location.hostname)?"This copy of Pit Board can't reach Google Sheets. Use the website version.":"Couldn't reach the Sheet. Check the link and your connection.");}
+    let o;try{o=await res.json();}catch(e){throw new Error("The Sheet didn't send race data. Check the web link (it must be the /exec link) and that the script is deployed for “Anyone”.");}
+    if(!o||o.ok===false)throw new Error(o&&o.error==="key"?"The secret code is wrong.":"The Sheet said: "+((o&&o.error)||"error"));return o;};
+  let all=[],since=cfg.last||"";
+  for(let i=0;i<20;i++){const o=await get({since});const rs=o.races||[];all.push(...rs);if(!o.more||!rs.length)break;since=String(rs[rs.length-1].id);}
+  if((cfg.held||[]).length){const o=await get({ids:cfg.held.join(",")});all.push(...(o.races||[]));}
+  const seen=new Set(),o={races:all.filter(r=>r&&r.id!=null&&!seen.has(String(r.id))&&seen.add(String(r.id)))};
+  const maxId=all.reduce((m,r)=>String(r.id)>m?String(r.id):m,cfg.last||"");if(maxId!==(cfg.last||"")){const c2=SYNC.load();c2.last=maxId;SYNC.save(c2);}
+  const done=new Set(cfg.done||[]);
+  return (o.races||[]).filter(r=>r&&r.id!=null&&!done.has(String(r.id))).map(analyseRace);}
+function syncPanel(){
+  const cfg=SYNC.load(),p=syncPending;
+  const rows=p?(p.length?p.map((a,i)=>`<div class="pick"><span><label><input type="checkbox" data-sr="${i}" ${a.test||a.problems.length&&!a.laps.length?"disabled":"checked"}> <b>${esc(a.track||a.trackRaw||"?")}</b> <span class="muted">${esc(a.date)}</span>${a.test?' <span class="badge s">TEST</span>':""}</label><br>
+    <span class="muted" style="font-size:11.5px">${a.cars.map(c=>`${c.card?pic(c.card)+esc(c.card.n)+" "+esc(c.card.r):esc(c.name)} · ${c.boost?esc(c.boost):"no boost"} · ${c.used} lap${c.used===1?"":"s"} used`).join("<br>")}</span>
+    ${a.problems.length?`<br><span style="font-size:11.5px;color:#ff8a65">${a.problems.map(esc).join(" · ")}</span>`:""}
+    ${a.test?`<br><span class="muted" style="font-size:11.5px">Test race: shown only, never saved.</span>`:""}</span>
+    <span class="v">${a.k!=null?a.k.toFixed(2):"–"}<br><span class="muted" style="font-size:11px;font-weight:500">${a.track&&a.k!=null?"was "+trackFig(a.track).k.toFixed(2):""}</span></span></div>`).join("")+
+    `<div class="flex" style="margin-top:8px"><button class="btn pri" id="sy_ok">Save ticked races</button><button class="btn" id="sy_no">Not now</button></div>`:`<div class="muted">No new races.</div>`):"";
+  return `<div class="panel" id="syncp"><h2>Google Sheet sync</h2>
+  <p class="muted" style="margin-top:0">Reads races your tyre monitor logged to your Google Sheet and turns clean Neutral laps into tyre figures. The link and code are kept only in this browser, never in backup codes. Works on the website version.</p>
+  <div class="flex"><label class="lbl" style="flex:1 1 260px">Web link<br><input class="f" id="sy_url" type="url" placeholder="https://script.google.com/macros/s/…/exec" value="${esc(cfg.url||"")}" style="width:100%"></label>
+   <label class="lbl" style="flex:1 1 140px">Secret code<br><input class="f" id="sy_key" type="password" autocomplete="off" value="${esc(cfg.key||"")}" style="width:100%"></label></div>
+  <div class="flex" style="margin-top:8px"><button class="btn pri" id="sy_go">Check for new races</button><label class="lbl"><input type="checkbox" id="sy_auto" ${cfg.auto?"checked":""}> Check when Pit Board opens</label>
+   ${cfg.url&&cfg.key?`<button class="btn" id="sy_test">Add sample race</button>`:""}${cfg.url||cfg.key?`<button class="btn" id="sy_clr">Forget link</button>`:""}<span id="sy_msg" class="muted">${cfg.lastCheck?`Last checked ${esc(cfg.lastCheck)}`:""}</span></div>
+  <div id="sy_list" style="margin-top:8px">${rows}</div>
+  <p class="muted" style="font-size:11.5px">Used: full Neutral laps. Skipped: lap 1, pit in-laps, safety-car laps, Attack or Conserve laps, laps that ran to 0%. A race with an unknown driver or boost is held until you name it in the Sheet. Each saved race goes into that track's calibration log, and its median sets the track figure.</p></div>`;}
+function syncSaveCfg(){const c=SYNC.load();c.url=$("#sy_url").value.trim();c.key=$("#sy_key").value.trim();c.auto=$("#sy_auto").checked;SYNC.save(c);}
+async function syncRun(quiet){
+  const msg=t=>{const m=$("#sy_msg");if(m)m.textContent=t;};
+  try{msg("Checking…");const list=await syncFetch();const c=SYNC.load();c.lastCheck=new Date().toLocaleString();SYNC.save(c);syncPending=list;
+    if(quiet){const n=list.filter(a=>!a.test&&a.laps.length).length;if(n)toast(`${n} new race${n>1?"s":""} from your Sheet — review in Backup`);return;}
+    if(S.ui.tab==="data")backup();}
+  catch(e){if(quiet)return;msg(e.message);}}
+function syncApply(ids){
+  const c=SYNC.load(),done=new Set(c.done||[]);let n=0;
+  const held=new Set();
+  for(const a of syncPending||[]){if(a.test){done.add(a.id);continue;}
+    if(a.problems.length&&!a.laps.length&&!/no clean/.test(a.problems[0])){held.add(a.id);continue;}
+    if(!ids.has(a.id)||!a.laps.length){done.add(a.id);continue;}
+    const old=(S.tyreCal||{})[a.track]||{},dt=a.date||new Date().toLocaleDateString("en-CA");
+    const ents=a.laps.map(l=>Object.assign({},l,{k:+l.k.toFixed(3),date:dt,src:"sheet",race:a.id}));
+    const k=+a.k.toFixed(3),log=[...(old.log||[]),...ents].slice(-20);
+    S.tyreCal=S.tyreCal||{};S.tyreCal[a.track]={k,date:dt,log};done.add(a.id);n++;
+}
+  c.held=[...held];c.done=[...done].slice(-300);SYNC.save(c);save();syncPending=null;toast(n?`Saved ${n} race${n>1?"s":""} to your tyre figures`:"Nothing saved");}
+function syncHooks(){
+  if(!$("#syncp"))return;
+  const ch=()=>syncSaveCfg();$("#sy_url").onchange=ch;$("#sy_key").onchange=ch;$("#sy_auto").onchange=ch;
+  $("#sy_go").onclick=()=>{syncSaveCfg();syncRun(false);};
+  if($("#sy_test"))$("#sy_test").onclick=async()=>{syncSaveCfg();const c=SYNC.load(),m=$("#sy_msg");try{const u=new URL(c.url);u.searchParams.set("key",c.key);u.searchParams.set("action","add_test");const o=await (await fetch(u.toString(),{redirect:"follow",cache:"no-store"})).json();if(!o.ok)throw new Error(o.error==="key"?"The secret code is wrong.":o.error);syncRun(false);}catch(e){m.textContent=e.message||"Couldn't reach the Sheet.";}};
+  if($("#sy_clr"))$("#sy_clr").onclick=()=>{SYNC.save({});syncPending=null;backup();};
+  if($("#sy_ok"))$("#sy_ok").onclick=()=>{const ids=new Set([...document.querySelectorAll("[data-sr]")].filter(x=>x.checked).map(x=>syncPending[+x.dataset.sr].id));syncApply(ids);backup();};
+  if($("#sy_no"))$("#sy_no").onclick=()=>{syncPending=null;backup();};}
+if(SYNC.load().auto)setTimeout(()=>syncRun(true),1500);
+
 render();
 </script>
 <script>try{if("serviceWorker" in navigator&&location.protocol.startsWith("http"))navigator.serviceWorker.register("sw.js");}catch(e){}</script>
