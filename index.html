@@ -493,9 +493,9 @@ let wq="";
 function weekly(){
   const ids=Object.keys(S.boosted).filter(id=>BY_ID[id]);
   $("#main").innerHTML=`<div class="panel"><h2>This week's boosts</h2>
-    <p class="muted" style="margin-top:0">Boosted cards get every stat and their total raised by the boost %, rounded. (Pit time is left as is, since lower is better.) The Planner uses the boosted numbers.</p>
+    <p class="muted" style="margin-top:0">Boosted cards get every stat and their total raised by the boost %, rounded. (Pit time is left as is, since lower is better.) The Planner uses the boosted numbers. Boosts run Wednesday 4 pm to Monday 4 pm (Hong Kong time); Pit Board clears them by itself on Monday at 4 pm and remembers each week's list, so Sheet races are read with the boosts of their own day.</p>
     <div class="flex"><label class="lbl">Boost %<br><input class="f" type="number" id="bp" min="0" max="100" value="${S.boostPct}" style="width:80px"></label>
-    <label class="lbl">Week of<br><input type="date" id="wk" value="${S.weekOf||""}"></label>
+    <span class="lbl">Boost period<br><b style="font-size:13px">${(()=>{const w=boostWin(Date.now());return w.on?`${hkWhen(w.from)} – ${hkWhen(w.to)}`:`No boosts until ${hkWhen(w.to)}`;})()}</b></span>
     <button class="btn warn" id="clr" style="margin-left:auto;align-self:flex-end">Clear for new week</button></div>
     <h3>Boosted now (${ids.length})</h3>
     <div id="wl">${ids.length?ids.map(id=>{const c=BY_ID[id];return `<div class="pick"><span>${pic(c)}<b>${esc(c.n)}</b> <span class="muted">${c.k==="d"?"Driver · "+c.r:c.g} · L${st(id).l}</span></span><button class="btn" data-rm="${esc(id)}" style="padding:4px 10px">Remove</button></div>`;}).join(""):`<div class="muted">None yet — add this week's boosted cards below.</div>`}</div>
@@ -503,16 +503,15 @@ function weekly(){
     <input class="search" id="wq" placeholder="Type a driver or part name…" value="${esc(wq)}" style="width:100%">
     <div id="wr"></div></div>`;
   $("#bp").onchange=e=>{S.boostPct=Math.max(0,Math.min(100,+e.target.value||0));save();weekly();};
-  $("#wk").onchange=e=>{S.weekOf=e.target.value;save();};
-  $("#clr").onclick=e=>{const b=e.target;if(!b.dataset.sure){b.dataset.sure=1;b.textContent="Tap again to clear all";return;}S.boosted={};S.weekOf="";save();toast("Cleared");weekly();};
-  $("#wl").onclick=e=>{const b=e.target.closest("[data-rm]");if(b){delete S.boosted[b.dataset.rm];save();weekly();}};
+  $("#clr").onclick=e=>{const b=e.target;if(!b.dataset.sure){b.dataset.sure=1;b.textContent="Tap again to clear all";return;}S.boosted={};boostMark();save();toast("Cleared");weekly();};
+  $("#wl").onclick=e=>{const b=e.target.closest("[data-rm]");if(b){delete S.boosted[b.dataset.rm];boostMark();save();weekly();}};
   $("#wq").oninput=e=>{wq=e.target.value;wres();};wres();
 }
 function wres(){
   const q=wq.trim().toLowerCase();if(!q){$("#wr").innerHTML="";return;}
   const items=CARDS.filter(c=>c.n.toLowerCase().includes(q)).slice(0,12);
   $("#wr").innerHTML=items.map(c=>`<div class="pick"><span>${pic(c)}<b>${esc(c.n)}</b> <span class="muted">${c.k==="d"?"Driver · "+c.r:c.g+" · "+c.r}</span></span><button class="btn ${S.boosted[c.id]?"":"pri"}" data-tg="${esc(c.id)}" style="padding:4px 10px">${S.boosted[c.id]?"Boosted ✓":"Boost"}</button></div>`).join("")||`<div class="muted">No match.</div>`;
-  $("#wr").onclick=e=>{const b=e.target.closest("[data-tg]");if(!b)return;const id=b.dataset.tg;S.boosted[id]?delete S.boosted[id]:S.boosted[id]=true;save();weekly();$("#wq").focus();};
+  $("#wr").onclick=e=>{const b=e.target.closest("[data-tg]");if(!b)return;const id=b.dataset.tg;S.boosted[id]?delete S.boosted[id]:S.boosted[id]=true;boostMark();save();weekly();$("#wq").focus();};
 }
 
 /* ---------- add custom card ---------- */
@@ -572,6 +571,26 @@ function trackFig(tr){const c=(S.tyreCal||{})[tr];if(c&&c.k)return {k:c.k,src:"y
   const d=TYRES[tr];if(d.k)return {k:d.k,src:"measured",note:"measured in real races"};
   return {k:+(0.243*d.len).toFixed(2),src:"est",note:"not measured yet: rough estimate"};}
 function drvTM(c){const s=cur(c);return s?s.stats.tyreUse:0;}
+function tmAt(c,b){const s=statsAt(c,pl(c),!!b);return s?s.stats.tyreUse:0;} // Tyre Mgmt with/without the weekly card boost
+/* v23 card-boost windows (Edmund 26 Dec): Wed 16:00 to Mon 16:00 Hong Kong time, no boosts in between */
+const HKT=8*3600e3,DAYMS=864e5;
+function boostWin(t){const h=t+HKT,dow=new Date(h).getUTCDay(),day0=Math.floor(h/DAYMS)*DAYMS;
+  let w=day0-((dow-3+7)%7)*DAYMS+16*3600e3;if(w>h)w-=7*DAYMS;const mon=w+5*DAYMS;
+  return h<mon?{on:true,from:w-HKT,to:mon-HKT}:{on:false,from:mon-HKT,to:w+7*DAYMS-HKT};}
+const hkDate=t=>new Date(t+HKT).toISOString().slice(0,10);
+const winKeyOf=w=>hkDate(w.on?w.from:w.to); // a boost window is named by its Wednesday
+function tickKey(t){return winKeyOf(boostWin(t));} // ticks made in a gap belong to the coming boost window
+function hkWhen(t){const d=new Date(t+HKT);return d.toLocaleDateString("en-GB",{weekday:"short",day:"numeric",month:"short",timeZone:"UTC"})+" 4 pm";}
+function boostMark(){S.boostHist=S.boostHist||{};S.boostWk=tickKey(Date.now());S.weekOf=S.boostWk;S.boostHist[S.boostWk]=Object.keys(S.boosted||{});
+  const ks=Object.keys(S.boostHist).sort();while(ks.length>12)delete S.boostHist[ks.shift()];}
+function boostRoll(){ // at Monday 4 pm the game drops the boosts: clear the ticks, keep them on record for reading older races
+  const n=Object.keys(S.boosted||{}).length;if(!n){return false;}
+  if(!S.boostWk){boostMark();save();return false;}
+  const end=Date.parse(S.boostWk+"T16:00:00+08:00")+5*DAYMS;
+  if(Date.now()>=end){S.boostHist=S.boostHist||{};if(!S.boostHist[S.boostWk])S.boostHist[S.boostWk]=Object.keys(S.boosted);S.boosted={};S.weekOf="";save();return true;}
+  return false;}
+function boostedAt(id,t){const w=boostWin(t);if(!w.on)return false;const k=winKeyOf(w),h=(S.boostHist||{})[k];
+  if(h)return h.includes(id);if(k===S.boostWk)return !!(S.boosted||{})[id];return null;}
 function wear(tr,comp,style,tm){const d=TYRES[tr];const r=d.r[comp][T_STYLE.indexOf(style)];return trackFig(tr).k*tmFactor(tm)/r*100;}
 function tyreBoost(c){const n=(((S.tyreUi||{}).boost)||{})[c.id];return n?BOOSTS.find(b=>b.n===n)||null:null;}
 function boostTU(b){return b?(b.b["Tyre Use"]||0):0;}
@@ -589,26 +608,41 @@ function tyreTip(tr,laps,c,wet){if(boostTU(tyreBoost(c)))return"";const base=tyr
   for(const b of pool){const w=tyrePlans(tr,laps,drvTM(c)+boostTU(b),wet)[0];if(!w)continue;
     if(!b0||w.stops<b0.stops||(w.stops===b0.stops&&w.time<b0.time-0.5))return `<div class="muted" style="font-size:11.5px;margin:2px 0 4px">💡 ${esc(b.n)} (Tyre Use +${boostTU(b)}) on ${esc(c.n)} → <b>${planText(w)}</b>, ${w.stops} stop${w.stops===1?"":"s"}${b0?` (now ${b0.stops})`:""}${ownTU.length?"":" — set your boosts in Boosts to see only yours"}</div>`;}
   return"";}
-function tyreMargin(tr){return trackFig(tr).src==="est"?10:5;} // keep 10% on estimates, 5% on measured/calibrated tracks
+function tyreMargin(tr){return trackFig(tr).src==="est"?10:0;} // estimates keep 10% in hand; measured/calibrated tracks plan to 0% (push room is kept separately)
+const PUSH_FULL=1.5,PUSH_START=1.05,PUSH_TOL=0.2; // tyre % for one full 100% energy push (v23: ~0.04%/s over 49 laps, races 4-7); starting 70% energy; rounding allowance
 function tyreLaps(tr){const u=S.tyreUi||{};return (u.laps&&u.laps[tr])||TYRES[tr].laps;}
+/* v22 rule (Edmund 26 Dec): fewest stops first; every stint leaves room for one full energy push;
+   a stint that ends in a pit may plan ~1-2% below 0 (pit entry is before the line: +5% of a lap's wear);
+   the last stint must reach the finish at 0%+; stint 1 may be "tight" (room only for the starting 70% push)
+   if it ends in a pit, then recovered energy is saved for later stints. Otherwise use harder tyres. */
 function tyrePlans(tr,laps,tm,wet){
-  const comps=wet?["W"]:["S","M","H"],d=TYRES[tr],out=[],lim=100-tyreMargin(tr);
-  const stint=(c,n)=>({c,n,used:wear(tr,c,"Neutral",tm)*n,att:wear(tr,c,"Attack",tm)-wear(tr,c,"Neutral",tm)});
+  const comps=wet?["W"]:["S","M","H"],d=TYRES[tr],out=[],est=trackFig(tr).src==="est";
+  const stint=(c,n)=>{const w=wear(tr,c,"Neutral",tm);return {c,n,w,used:w*n};};
   const rec=(left,acc)=>{ if(acc.length>3)return; if(left===0){out.push(acc.slice());return;}
-    for(const c of comps)for(let n=(laps>=4&&left>=2?2:1);n<=left;n++){const s=stint(c,n);if(s.used>98)break;acc.push(s);rec(left-n,acc);acc.pop();}};
+    for(const c of comps)for(let n=(laps>=4&&left>=2?2:1);n<=left;n++){const s=stint(c,n);if(s.used>105)break;acc.push(s);rec(left-n,acc);acc.pop();}};
   rec(laps,[]);
   const lt=c=>d.lt[c]||0;
-  for(const p of out){p.stops=p.length-1;p.time=p.reduce((t,s)=>t+lt(s.c)*s.n,0);p.near=p.some(s=>s.used>lim);
-    p.attack=p.near?0:p.reduce((t,s)=>t+Math.min(s.n,Math.max(0,Math.floor((lim-s.used)/Math.max(s.att,0.1)))),0);}
-  // fewest stops first, then quickest on paper; drop duplicates that are just reorderings
-  const seen=new Set();const uniq=out.sort((a,b)=>a.stops-b.stops||a.time-b.time).filter(p=>{const k=p.map(s=>s.c+s.n).sort().join();if(seen.has(k))return false;seen.add(k);return true;});
+  for(const p of out){p.stops=p.length-1;p.time=p.reduce((t,s)=>t+lt(s.c)*s.n,0);
+    p.forEach((s,i)=>{s.last=i===p.length-1;s.cap=est?90:(s.last?100:100+0.05*s.w);s.slack=s.cap-s.used;s.push=Math.max(0,s.slack)/PUSH_FULL;});
+    const full=p.every(s=>s.slack>=PUSH_FULL);
+    const tight=!full&&p.length>1&&p[0].slack>=PUSH_START-PUSH_TOL&&p.slice(1).every(s=>s.slack>=PUSH_FULL);
+    p.tight=tight;p.near=!(full||tight);p.cls=full?0:tight?1:2;
+    }
+  // fewest stops, then quickest on paper; for the same tyres prefer push room everywhere, then the tight stint first (most tyre left at the finish); drop reorderings
+  const ls=p=>Math.min(p[p.length-1].slack,8); // prefer finishing with ~8% spare (tight stint first) when the order allows it
+  const seen=new Set();const uniq=out.filter(p=>p.every(s=>s.used<=(s.last?100:100+0.05*s.w)+3)).sort((a,b)=>a.stops-b.stops||a.time-b.time||a.cls-b.cls||ls(b)-ls(a)||b[0].slack-a[0].slack)
+    .filter(p=>{const k=p.map(s=>s.c+s.n).sort().join();if(seen.has(k))return false;seen.add(k);return true;});
   const ok=uniq.filter(p=>!p.near).slice(0,6),best=ok[0];
-  // near-misses: only worth showing if they need fewer stops or are quicker than the best safe plan
+  // near-misses (no room to push): only worth showing if they need fewer stops or are quicker than the best plan
   const near=uniq.filter(p=>p.near&&(!best||p.stops<best.stops||(p.stops===best.stops&&p.time<best.time-0.5))).slice(0,2);
-  ok.lim=lim;ok.near=near;return ok;}
+  ok.near=near;return ok;}
 const T_NAME=c=>T_COMP.find(x=>x[0]===c)[1];
 function planText(p){return p.map(s=>`${T_NAME(s.c)} ${s.n}`).join(" → ");}
-function planNote(p){return `${p.stops} stop${p.stops===1?"":"s"} · tyre left at each stop/finish: ${p.map(s=>Math.round(100-s.used)+"%").join(", ")}`+(p.near?" · <span class=\"dn\">Neutral only — an Attack lap will run you to 0</span>":` · room for about ${p.attack} Attack lap${p.attack===1?"":"s"}`);}
+function planNote(p){const left=p.map((s,i)=>Math.round(100-s.used)+"%").join(", ");
+  let t=`${p.stops} stop${p.stops===1?"":"s"} · tyre left at each stop/finish: ${left}`;
+  if(p.near)return t+` · <span class="dn">${p.some(s=>s.slack<0)?"runs out before the "+(p.some(s=>s.slack<0&&s.last)?"finish":"pit")+" on Neutral":(()=>{const i=p.findIndex(s=>s.slack<PUSH_FULL);return (p.length>1?"stint "+(i+1):"the race")+` only has tyre for about ${Math.round(p[i].push*100)}% energy of pushing`;})()}</span>`;
+  if(p.tight)return t+` · <span class="dn">⚡ Stint 1 is tight: push your starting 70% energy in stint 1 only (tyre for about ${Math.min(100,Math.round(p[0].push*100))}% energy), and save the energy you recover for stint ${p.length>2?"2 onwards":"2"}</span>`;
+  return t+` · room for a full energy push in ${p.length>1?"every stint":"the race"}`;}
 function tyreBadge(tr){const tf=trackFig(tr);return tf.src==="est"?`<span class="badge" style="--rc:#ff6b6b">ESTIMATE</span>`:`<span class="badge" style="--rc:var(--ok)">${tf.src==="you"?"YOUR CALIBRATION":"MEASURED"}</span>`;}
 /* tyre strategy inside the Planner */
 function tyreBox(tr,cs){
@@ -618,7 +652,7 @@ function tyreBox(tr,cs){
   return `<h3>Tyre strategy · ${esc(tr)} ${tyreBadge(tr)}</h3>
   <div class="flex"><label class="lbl">Race laps <input class="f" type="number" min="1" max="20" data-tl="${esc(tr)}" value="${laps}" style="width:60px"></label>
   <button class="btn" data-ot="${esc(tr)}" data-d="${esc(cs.map(c=>c.id).join("|"))}" style="padding:4px 10px;font-size:12px">Open in Tyres</button>
-  <span class="muted" style="font-size:11.5px">Dry, Neutral. Keeps ${tyreMargin(tr)}% in hand${trackFig(tr).src==="est"?" (estimate — not measured yet)":""}.</span></div>${rows}`;}
+  <span class="muted" style="font-size:11.5px">Dry. Each stint keeps room for one full energy push${trackFig(tr).src==="est"?"; 10% kept in hand (estimate — not measured yet)":""}.</span></div>${rows}`;}
 function tyreLine(x,cs){ // one line for This week
   cs=cs.filter(Boolean);if(!TYRES[x]||!cs.length)return"";const c=cs.slice().sort((a,b)=>effTM(a)-effTM(b))[0];
   const ps=tyrePlans(x,tyreLaps(x),effTM(c),false),p=ps[0]||ps.near[0];
@@ -644,7 +678,7 @@ function tyres(){
     ${T_COMP.map(([k,n])=>`<tr><td>${n}</td>${T_STYLE.map(s=>`<td>${wear(tr,k,s,tm).toFixed(0)}%</td>`).join("")}<td><b>${(100/wear(tr,k,"Neutral",tm)).toFixed(1)}</b></td></tr>`).join("")}</table></div>`;};
   const planHTML=c=>{if(!c)return"";const ps=tyrePlans(tr,laps,effTM(c),wet);
     const row=(p,i)=>`<div class="pick"><span><b>${planText(p)}</b>${p.near?' <span class="badge" style="--rc:#ff6b6b">RISKY</span>':""}<br><span class="muted" style="font-size:11.5px">${planNote(p)}</span></span><span class="v">${i===0&&!p.near?"★":""}</span></div>`;
-    return `<h3>Pit plans · ${esc(c.n)}</h3>${tyreTip(tr,laps,c,wet)}${ps.length?ps.map(row).join(""):`<div class="muted">No plan keeps ${tyreMargin(tr)}% in hand at every stop; consider Conserve laps or an extra stop.</div>`}${ps.near.length?`<div class="muted" style="font-size:11.5px;margin-top:6px">Faster but below the ${tyreMargin(tr)}% margin:</div>${ps.near.map(p=>row(p,1)).join("")}`:""}`;};
+    return `<h3>Pit plans · ${esc(c.n)}</h3>${tyreTip(tr,laps,c,wet)}${ps.length?ps.map(row).join(""):`<div class="muted">No plan leaves room to push in every stint; consider Conserve laps or an extra stop.</div>`}${ps.near.length?`<div class="muted" style="font-size:11.5px;margin-top:6px">Faster but no room to push (RISKY):</div>${ps.near.map(p=>row(p,1)).join("")}`:""}`;};
   $("#main").innerHTML=`<div class="panel"><h2>Tyres</h2>
     <div class="flex"><label class="lbl" style="flex:1 1 150px">Track<br><select id="ttr" style="width:100%">${tracks.map(t=>`<option ${t===tr?"selected":""}>${t}</option>`).join("")}</select></label>
       <label class="lbl">Race laps<br><input class="f" type="number" id="tlaps" min="1" max="20" value="${laps}" style="width:70px"></label>
@@ -657,7 +691,7 @@ function tyres(){
     ${lifeTable(d1)}${lifeTable(d2)}
     <p class="muted" style="font-size:12px">Wear per lap. Driving style changes wear by about ±10%; a boost's Tyre Use counts as extra Tyre Mgmt; Overtake Mode doesn't change wear. Pit before 0% — worn tyres drop to ${Math.round(d.worn*100)}% top speed here.</p></div>
   <div class="panel">${planHTML(d1)}${d2&&d2.id!==d1.id?planHTML(d2):""}
-    <p class="muted" style="font-size:12px">Plans keep at least ${tyreMargin(tr)}% in hand on Neutral (10% on estimated tracks, 5% on measured or calibrated ones); RISKY plans go lower and only work on Neutral. Ranked by fewest stops, then quickest compounds (game lap times). The in-lap reads a little short because pit entry is before the line.</p></div>
+    <p class="muted" style="font-size:12px">Ranked by fewest stops, then quickest compounds (game lap times). Every stint leaves room for one full 100% energy push (about ${PUSH_FULL}% tyre). A stint that ends in a pit may plan to about 1–2% below zero, because pit entry comes before the line; the last stint must reach the finish. ⚡ marks a tight first stint: push only your starting 70% there, then save recovered energy for the next stint. Estimated tracks also keep 10% in hand. RISKY plans have no room to push.</p></div>
   <div class="panel"><h2>Calibrate this track</h2>
     <p class="muted" style="margin-top:0">After a race here, enter one <b>full lap</b> (not a pit in-lap) for one driver.</p>
     <div class="flex"><label class="lbl" style="flex:1 1 180px">Driver<br><select id="cd" style="width:100%">${dOpt(d1)}</select></label>
@@ -769,7 +803,9 @@ function syncDriver(name,rar){
 function lapStyle(l){const p=+l.push_s||0,n=+l.neutral_s||0,c=+l.conserve_s||0;if(p>5&&p>=c)return "Attack";if(c>n)return "Conserve";return "Neutral";}
 const median=a=>{const s=[...a].sort((x,y)=>x-y),m=s.length>>1;return s.length?(s.length%2?s[m]:(s[m-1]+s[m])/2):null;};
 function analyseRace(r){
-  const out={id:String(r.id||""),date:r.date||"",test:!!r.test,trackRaw:r.track,track:syncTrack(r.track),cars:[],laps:[],problems:[]};
+  const out={id:String(r.id||""),date:r.date||"",test:!!r.test,trackRaw:r.track,track:syncTrack(r.track),cars:[],laps:[],problems:[],notes:[]};
+  const t=r.time?Date.parse(r.time):Date.parse((r.date||hkDate(Date.now()))+"T12:00:00+08:00"),dow=new Date(t+HKT).getUTCDay();
+  if(!r.time&&(dow===1||dow===3))out.notes.push(`raced on a ${dow===1?"Monday":"Wednesday"} with no time given; boosts taken as ${dow===1?"on (before 4 pm)":"off (before 4 pm)"}`);
   if(!out.track)out.problems.push(fold(r.track)==="unknown"?"track not named yet":`track “${r.track}” not recognised`);
   for(const car of r.cars||[]){
     const c=syncDriver(car.driver,car.rarity),bn=car.boost&&car.boost!=="none"?String(car.boost):null;
@@ -778,13 +814,14 @@ function analyseRace(r){
     if(bn&&(fold(bn)==="unknown"||!bo))out.problems.push(`boost “${bn}” ${fold(bn)==="unknown"?"not named yet":"not in Pit Board"}`);
     out.cars.push(info);
     if(!c||!(S.cards[c.id]||{}).l||!out.track||(bn&&!bo))continue;
-    const tm=drvTM(c),tu=boostTU(bo),d=TYRES[out.track];
+    const wb=boostedAt(c.id,t);if(wb===null)out.notes.push(`boosts for the week of ${winKeyOf(boostWin(t))} weren't recorded; ${c.n} taken as not boosted`);
+    const tm=tmAt(c,wb),tu=boostTU(bo),d=TYRES[out.track];info.wb=!!wb;
     for(const l of car.laps||[]){
       const st=lapStyle(l),s=+l.start,e=+l.end,comp=String(l.comp||"").toUpperCase()[0];
       const why=l.lap<=1?"lap 1":l.pit?"pit lap":l.sc?"safety car":!(s>e)?"no wear":e<=0?"ran to 0%":!d.r[comp]?"tyre unknown":st!=="Neutral"?st:"";
       if(why)continue;
       const range=d.r[comp][T_STYLE.indexOf("Neutral")],k=(s-e)/100*range/tmFactor(tm+tu);
-      out.laps.push({k,drv:c.n,card:c.g,lvl:(S.cards[c.id]||{}).l||0,tm,comp,style:"Neutral",before:s,after:e,range,boost:bn,boostOn:!!bo,boostTU:tu,tmUsed:tm+tu,lap:l.lap});info.used++;}
+      out.laps.push({k,drv:c.n,card:c.g,lvl:(S.cards[c.id]||{}).l||0,tm,wkBoost:!!wb,comp,style:"Neutral",before:s,after:e,range,boost:bn,boostOn:!!bo,boostTU:tu,tmUsed:tm+tu,lap:l.lap});info.used++;}
   }
   out.k=median(out.laps.map(x=>x.k));
   if(!out.laps.length&&!out.problems.length)out.problems.push("no clean Neutral laps to use");
@@ -806,8 +843,9 @@ async function syncFetch(){
 function syncPanel(){
   const cfg=SYNC.load(),p=syncPending;
   const rows=p?(p.length?p.map((a,i)=>`<div class="pick"><span><label><input type="checkbox" data-sr="${i}" ${a.test||a.problems.length&&!a.laps.length?"disabled":"checked"}> <b>${esc(a.track||a.trackRaw||"?")}</b> <span class="muted">${esc(a.date)}</span>${a.test?' <span class="badge s">TEST</span>':""}</label><br>
-    <span class="muted" style="font-size:11.5px">${a.cars.map(c=>`${c.card?pic(c.card)+esc(c.card.n)+" "+esc(c.card.r):esc(c.name)} · ${c.boost?esc(c.boost):"no boost"} · ${c.used} lap${c.used===1?"":"s"} used`).join("<br>")}</span>
+    <span class="muted" style="font-size:11.5px">${a.cars.map(c=>`${c.card?pic(c.card)+esc(c.card.n)+" "+esc(c.card.r):esc(c.name)} · ${c.wb?"card boosted · ":""}${c.boost?esc(c.boost):"no boost"} · ${c.used} lap${c.used===1?"":"s"} used`).join("<br>")}</span>
     ${a.problems.length?`<br><span style="font-size:11.5px;color:#ff8a65">${a.problems.map(esc).join(" · ")}</span>`:""}
+    ${a.notes&&a.notes.length?`<br><span class="muted" style="font-size:11.5px">${a.notes.map(esc).join(" · ")}</span>`:""}
     ${a.test?`<br><span class="muted" style="font-size:11.5px">Test race: shown only, never saved.</span>`:""}</span>
     <span class="v">${a.k!=null?a.k.toFixed(2):"–"}<br><span class="muted" style="font-size:11px;font-weight:500">${a.track&&a.k!=null?"was "+trackFig(a.track).k.toFixed(2):""}</span></span></div>`).join("")+
     `<div class="flex" style="margin-top:8px"><button class="btn pri" id="sy_ok">Save ticked races</button><button class="btn" id="sy_no">Not now</button></div>`:`<div class="muted">No new races.</div>`):"";
@@ -817,7 +855,7 @@ function syncPanel(){
    <label class="lbl" style="flex:1 1 140px">Secret code<br><input class="f" id="sy_key" type="password" autocomplete="off" value="${esc(cfg.key||"")}" style="width:100%"></label></div>
   <div class="flex" style="margin-top:8px"><button class="btn pri" id="sy_go">Check for new races</button><label class="lbl"><input type="checkbox" id="sy_auto" ${cfg.auto?"checked":""}> Check when Pit Board opens</label>
    ${cfg.url&&cfg.key?`<button class="btn" id="sy_test">Add sample race</button>`:""}${cfg.url||cfg.key?`<button class="btn" id="sy_clr">Forget link</button>`:""}<span id="sy_msg" class="muted">${cfg.lastCheck?`Last checked ${esc(cfg.lastCheck)}`:""}</span></div>
-  <div id="sy_list" style="margin-top:8px">${rows}</div>
+  <div id="sy_list" style="margin-top:8px">${rows}</div>${cfg.url&&cfg.key?phonePanel():""}
   <p class="muted" style="font-size:11.5px">Used: full Neutral laps. Skipped: lap 1, pit in-laps, safety-car laps, Attack or Conserve laps, laps that ran to 0%. A race with an unknown driver or boost is held until you name it in the Sheet. Each saved race goes into that track's calibration log, and its median sets the track figure.</p></div>`;}
 function syncSaveCfg(){const c=SYNC.load();c.url=$("#sy_url").value.trim();c.key=$("#sy_key").value.trim();c.auto=$("#sy_auto").checked;SYNC.save(c);}
 async function syncRun(quiet){
@@ -845,8 +883,50 @@ function syncHooks(){
   if($("#sy_test"))$("#sy_test").onclick=async()=>{syncSaveCfg();const c=SYNC.load(),m=$("#sy_msg");try{const u=new URL(c.url);u.searchParams.set("key",c.key);u.searchParams.set("action","add_test");const o=await (await fetch(u.toString(),{redirect:"follow",cache:"no-store"})).json();if(!o.ok)throw new Error(o.error==="key"?"The secret code is wrong.":o.error);syncRun(false);}catch(e){m.textContent=e.message||"Couldn't reach the Sheet.";}};
   if($("#sy_clr"))$("#sy_clr").onclick=()=>{SYNC.save({});syncPending=null;backup();};
   if($("#sy_ok"))$("#sy_ok").onclick=()=>{const ids=new Set([...document.querySelectorAll("[data-sr]")].filter(x=>x.checked).map(x=>syncPending[+x.dataset.sr].id));syncApply(ids);backup();};
-  if($("#sy_no"))$("#sy_no").onclick=()=>{syncPending=null;backup();};}
-if(SYNC.load().auto)setTimeout(()=>syncRun(true),1500);
+  if($("#sy_no"))$("#sy_no").onclick=()=>{syncPending=null;backup();};phoneHooks();}
+/* v23: tyre plans for the phone script, stored in the Sheet's TyreTable (format agreed with the script thread, SPEC v1.2) */
+const asc=x=>String(x||"").normalize("NFD").replace(/[\u0300-\u036f]/g,"").replace(/[,~|]/g," ").trim();
+const hkStamp=t=>new Date(t+HKT).toISOString().replace(/\D/g,"").slice(0,12);
+function planDrivers(){const c=SYNC.load(),ids=(c.planDrv&&c.planDrv.length?c.planDrv:((S.tyreUi||{}).drv||[]));
+  return [...new Set(ids)].map(id=>BY_ID[id]).filter(c=>c&&c.k==="d"&&owned(c));}
+function phonePeriods(now){const w=boostWin(now),nx=boostWin(w.to+1000),out=[];
+  for(const v of [w,nx]){let ids=[];if(v.on){const k=winKeyOf(v),h=(S.boostHist||{})[k];ids=h?h:(k===S.boostWk?Object.keys(S.boosted||{}):[]);}
+    out.push({from:v.from,to:v.to,on:v.on,ids});}
+  return out;}
+function phoneTable(now){
+  now=now||Date.now();const drv=planDrivers(),per=phonePeriods(now),tracks=Object.keys(TYRES).sort((a,b)=>a.localeCompare(b));
+  const lines=[`PB1,${hkStamp(now)},${PUSH_FULL}`],table={v:1,made:new Date(now).toISOString(),push_full:PUSH_FULL,periods:[]};
+  for(const p of per){lines.push(`P,${hkStamp(p.from)},${hkStamp(p.to)}`);const P={from:new Date(p.from).toISOString(),to:new Date(p.to).toISOString(),boosted:p.ids.filter(id=>BY_ID[id]).map(id=>BY_ID[id].n),rows:[]};
+    for(const tr of tracks)for(const wet of [false,true])for(const c of drv){
+      const b=tyreBoost(c),tm=tmAt(c,p.ids.includes(c.id))+boostTU(b),laps=tyreLaps(tr),ps=tyrePlans(tr,laps,tm,wet),x=ps[0]||ps.near[0];if(!x)continue;
+      const row=[asc(tr),wet?"W":"D",asc(c.n.split(" ").pop()),asc(c.g),b?asc(b.n):"-",laps,x.map(s=>s.c+s.n).join("-"),x.map(s=>Math.round(100-s.used)).join("."),x.near?"R":x.tight?"T":"F",x.map(s=>Math.min(100,Math.round(s.push*100))).join(".")];
+      P.rows.push(row);lines.push(row.join(","));}
+    table.periods.push(P);}
+  return {table,compact:lines.join("~"),drv,per};}
+async function phoneSave(quiet){
+  const msg=t=>{const m=$("#pp_msg");if(m)m.textContent=t;};const cfg=SYNC.load();
+  try{if(!cfg.url||!cfg.key)throw new Error("Enter the web link and secret code first.");
+    const {table,compact,drv}=phoneTable();if(!drv.length)throw new Error("Tick at least one driver.");
+    const hash=compact.replace(/^PB1,\d+/,"");if(quiet&&hash===cfg.planHash)return;
+    msg("Saving…");let o;
+    try{const res=await fetch(cfg.url,{method:"POST",body:JSON.stringify({key:cfg.key,action:"set_tyre_table",table,compact}),redirect:"follow",cache:"no-store"});o=await res.json();}
+    catch(e){throw new Error(location.protocol==="https:"&&!/github\.io$/.test(location.hostname)?"This copy of Pit Board can't reach Google Sheets. Use the website version.":"Couldn't reach the Sheet. Check the link and your connection.");}
+    if(!o||!o.ok)throw new Error(o&&o.error==="key"?"The secret code is wrong.":"The Sheet said: "+((o&&o.error)||"error"));
+    const c2=SYNC.load();c2.planHash=hash;c2.planSaved=new Date().toLocaleString();c2.planRows=table.periods.reduce((n,p)=>n+p.rows.length,0);SYNC.save(c2);
+    if(quiet)toast("Tyre plans for the phone updated");msg(`Saved ${c2.planRows} plans · ${c2.planSaved}`);}
+  catch(e){if(!quiet)msg(e.message);}}
+function phonePanel(){const cfg=SYNC.load(),sel=new Set(planDrivers().map(c=>c.id)),per=phonePeriods(Date.now());
+  const ds=CARDS.filter(c=>c.k==="d"&&owned(c)).sort((a,b)=>drvTM(b)-drvTM(a));
+  return `<h3 style="margin-top:14px">Tyre plans for the phone</h3>
+  <p class="muted" style="margin-top:0;font-size:12px">Saves the best dry and wet plan for every track to your Sheet, so the tyre monitor can show it when a race loads. Uses each driver's boost from the Tyres tab and this week's card boosts. Sends two periods: ${per.map(p=>`${p.on?"boosts":"no boosts"} until ${hkWhen(p.to)}`).join(", then ")}.</p>
+  <div style="max-height:150px;overflow:auto;border:1px solid var(--ln,#333);border-radius:8px;padding:6px">${ds.map(c=>`<label class="lbl" style="display:inline-block;margin:2px 10px 2px 0"><input type="checkbox" data-pd="${esc(c.id)}" ${sel.has(c.id)?"checked":""}> ${esc(c.n)} <span class="muted">${esc(c.r)}</span></label>`).join("")}</div>
+  <div class="flex" style="margin-top:8px"><button class="btn pri" id="pp_go">Save plans to Sheet</button><span id="pp_msg" class="muted">${cfg.planSaved?`Last saved ${esc(cfg.planSaved)}`:""}</span></div>
+  <p class="muted" style="font-size:11.5px">With “Check when Pit Board opens” ticked, plans are re-saved by themselves whenever they change, for example after Monday 4 pm when the boosts end.</p>`;}
+function phoneHooks(){if(!$("#pp_go"))return;
+  document.querySelectorAll("[data-pd]").forEach(el=>el.onchange=()=>{const c=SYNC.load();c.planDrv=[...document.querySelectorAll("[data-pd]")].filter(x=>x.checked).map(x=>x.dataset.pd);SYNC.save(c);});
+  $("#pp_go").onclick=()=>{syncSaveCfg();phoneSave(false);};}
+if(boostRoll())setTimeout(()=>toast("This week's card boosts ended (Monday 4 pm), so they've been cleared"),900);
+if(SYNC.load().auto)setTimeout(()=>syncRun(true).then(()=>phoneSave(true)),1500);
 
 render();
 </script>
