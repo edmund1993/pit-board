@@ -802,8 +802,11 @@ function syncDriver(name,rar){
   return pool.find(c=>fold(c.n)===fold(name))||pool.find(c=>fold(c.n).endsWith(" "+f))||null;}
 function lapStyle(l){const p=+l.push_s||0,n=+l.neutral_s||0,c=+l.conserve_s||0;if(p>5&&p>=c)return "Attack";if(c>n)return "Conserve";return "Neutral";}
 const median=a=>{const s=[...a].sort((x,y)=>x-y),m=s.length>>1;return s.length?(s.length%2?s[m]:(s[m-1]+s[m])/2):null;};
+const LOW_WEAR=0.75; // a lap below 75% of the race's upper-quartile wear is left out
+function syncRecount(a){a.laps=a.cand.filter(x=>!x.off);a.k=median(a.laps.map(x=>x.k));for(const c of a.cars)c.used=a.laps.filter(x=>c.card&&x.drv===c.card.n).length;
+  a.problems=a.problems.filter(p=>!/no clean/.test(p));if(!a.laps.length&&!a.problems.length)a.problems.push(a.cand.length?"all laps left out":"no clean Neutral laps to use");return a;}
 function analyseRace(r){
-  const out={id:String(r.id||""),date:r.date||"",test:!!r.test,trackRaw:r.track,track:syncTrack(r.track),cars:[],laps:[],problems:[],notes:[]};
+  const out={id:String(r.id||""),date:r.date||"",test:!!r.test,trackRaw:r.track,track:syncTrack(r.track),cars:[],laps:[],cand:[],problems:[],notes:[]};
   const t=r.time?Date.parse(r.time):Date.parse((r.date||hkDate(Date.now()))+"T12:00:00+08:00"),dow=new Date(t+HKT).getUTCDay();
   if(!r.time&&(dow===1||dow===3))out.notes.push(`raced on a ${dow===1?"Monday":"Wednesday"} with no time given; boosts taken as ${dow===1?"on (before 4 pm)":"off (before 4 pm)"}`);
   if(!out.track)out.problems.push(fold(r.track)==="unknown"?"track not named yet":`track “${r.track}” not recognised`);
@@ -821,10 +824,12 @@ function analyseRace(r){
       const why=l.lap<=1?"lap 1":l.pit?"pit lap":l.sc?"safety car":!(s>e)?"no wear":e<=0?"ran to 0%":!d.r[comp]?"tyre unknown":st!=="Neutral"?st:"";
       if(why)continue;
       const range=d.r[comp][T_STYLE.indexOf("Neutral")],k=(s-e)/100*range/tmFactor(tm+tu);
-      out.laps.push({k,drv:c.n,card:c.g,lvl:(S.cards[c.id]||{}).l||0,tm,wkBoost:!!wb,comp,style:"Neutral",before:s,after:e,range,boost:bn,boostOn:!!bo,boostTU:tu,tmUsed:tm+tu,lap:l.lap});info.used++;}
+      out.cand.push({k,drv:c.n,card:c.g,lvl:(S.cards[c.id]||{}).l||0,tm,wkBoost:!!wb,comp,style:"Neutral",before:s,after:e,range,boost:bn,boostOn:!!bo,boostTU:tu,tmUsed:tm+tu,lap:l.lap,slot:car.slot||""});}
   }
-  out.k=median(out.laps.map(x=>x.k));
-  if(!out.laps.length&&!out.problems.length)out.problems.push("no clean Neutral laps to use");
+  // v24: a lap that wore far less than this race's typical lap was probably behind the safety car or on Conserve: leave it out (can be ticked back)
+  const ks=out.cand.map(x=>x.k).sort((x,y)=>x-y),top=ks.length?ks[Math.min(ks.length-1,Math.floor(ks.length*0.75))]:0; // typical full-speed lap = upper quartile
+  for(const x of out.cand)if(top&&x.k<LOW_WEAR*top){x.off=true;x.why="low wear: safety car or Conserve?";}
+  syncRecount(out);
   return out;}
 async function syncFetch(){
   const cfg=SYNC.load();if(!cfg.url||!cfg.key)throw new Error("Enter the web link and secret code first.");
@@ -835,11 +840,13 @@ async function syncFetch(){
     if(!o||o.ok===false)throw new Error(o&&o.error==="key"?"The secret code is wrong.":"The Sheet said: "+((o&&o.error)||"error"));return o;};
   let all=[],since=cfg.last||"";
   for(let i=0;i<20;i++){const o=await get({since});const rs=o.races||[];all.push(...rs);if(!o.more||!rs.length)break;since=String(rs[rs.length-1].id);}
-  if((cfg.held||[]).length){const o=await get({ids:cfg.held.join(",")});all.push(...(o.races||[]));}
+  const again=[...new Set([...(cfg.held||[]),...(cfg.pend||[])])]; // v24: races listed but not yet saved or declined come back every check
+  if(again.length){const o=await get({ids:again.join(",")});all.push(...(o.races||[]));}
   const seen=new Set(),o={races:all.filter(r=>r&&r.id!=null&&!seen.has(String(r.id))&&seen.add(String(r.id)))};
   const maxId=all.reduce((m,r)=>String(r.id)>m?String(r.id):m,cfg.last||"");if(maxId!==(cfg.last||"")){const c2=SYNC.load();c2.last=maxId;SYNC.save(c2);}
-  const done=new Set(cfg.done||[]);
-  return (o.races||[]).filter(r=>r&&r.id!=null&&!done.has(String(r.id))).map(analyseRace);}
+  const done=new Set(cfg.done||[]),list=(o.races||[]).filter(r=>r&&r.id!=null&&!done.has(String(r.id))).sort((a,b)=>String(a.id).localeCompare(String(b.id))).map(analyseRace);
+  const c3=SYNC.load();c3.pend=list.map(a=>a.id);SYNC.save(c3);
+  return list;}
 function syncPanel(){
   const cfg=SYNC.load(),p=syncPending;
   const rows=p?(p.length?p.map((a,i)=>`<div class="pick"><span><label><input type="checkbox" data-sr="${i}" ${a.test||a.problems.length&&!a.laps.length?"disabled":"checked"}> <b>${esc(a.track||a.trackRaw||"?")}</b> <span class="muted">${esc(a.date)}</span>${a.test?' <span class="badge s">TEST</span>':""}</label><br>
@@ -847,7 +854,8 @@ function syncPanel(){
     ${a.problems.length?`<br><span style="font-size:11.5px;color:#ff8a65">${a.problems.map(esc).join(" · ")}</span>`:""}
     ${a.notes&&a.notes.length?`<br><span class="muted" style="font-size:11.5px">${a.notes.map(esc).join(" · ")}</span>`:""}
     ${a.test?`<br><span class="muted" style="font-size:11.5px">Test race: shown only, never saved.</span>`:""}</span>
-    <span class="v">${a.k!=null?a.k.toFixed(2):"–"}<br><span class="muted" style="font-size:11px;font-weight:500">${a.track&&a.k!=null?"was "+trackFig(a.track).k.toFixed(2):""}</span></span></div>`).join("")+
+    ${a.cand.length?`<details style="margin-top:4px"><summary class="muted" style="font-size:11.5px;cursor:pointer">Laps used (${a.laps.length} of ${a.cand.length})${a.cand.some(x=>x.off)?" · some left out":""}</summary>${a.cand.map((x,j)=>`<label class="muted" style="display:block;font-size:11.5px"><input type="checkbox" data-sl="${i}:${j}" ${x.off?"":"checked"}> ${esc(x.drv.split(" ").pop())} lap ${x.lap} · ${T_NAME(x.comp)} ${x.before}→${x.after}% · ${x.k.toFixed(2)}${x.why&&x.off?` · <span style="color:#ff8a65">${esc(x.why)}</span>`:""}</label>`).join("")}</details>`:""}</span>
+    <span class="v" id="sk${i}">${a.k!=null?a.k.toFixed(2):"–"}<br><span class="muted" style="font-size:11px;font-weight:500">${a.track&&a.k!=null?"was "+trackFig(a.track).k.toFixed(2):""}</span></span></div>`).join("")+
     `<div class="flex" style="margin-top:8px"><button class="btn pri" id="sy_ok">Save ticked races</button><button class="btn" id="sy_no">Not now</button></div>`:`<div class="muted">No new races.</div>`):"";
   return `<div class="panel" id="syncp"><h2>Google Sheet sync</h2>
   <p class="muted" style="margin-top:0">Reads races your tyre monitor logged to your Google Sheet and turns clean Neutral laps into tyre figures. The link and code are kept only in this browser, never in backup codes. Works on the website version.</p>
@@ -856,7 +864,7 @@ function syncPanel(){
   <div class="flex" style="margin-top:8px"><button class="btn pri" id="sy_go">Check for new races</button><label class="lbl"><input type="checkbox" id="sy_auto" ${cfg.auto?"checked":""}> Check when Pit Board opens</label>
    ${cfg.url&&cfg.key?`<button class="btn" id="sy_test">Add sample race</button>`:""}${cfg.url||cfg.key?`<button class="btn" id="sy_clr">Forget link</button>`:""}<span id="sy_msg" class="muted">${cfg.lastCheck?`Last checked ${esc(cfg.lastCheck)}`:""}</span></div>
   <div id="sy_list" style="margin-top:8px">${rows}</div>${cfg.url&&cfg.key?phonePanel():""}
-  <p class="muted" style="font-size:11.5px">Used: full Neutral laps. Skipped: lap 1, pit in-laps, safety-car laps, Attack or Conserve laps, laps that ran to 0%. A race with an unknown driver or boost is held until you name it in the Sheet. Each saved race goes into that track's calibration log, and its median sets the track figure.</p></div>`;}
+  <p class="muted" style="font-size:11.5px">Used: full Neutral laps. Skipped: lap 1, pit in-laps, safety-car laps, Attack or Conserve laps, laps that ran to 0%, and laps that wore less than 75% of the race's normal full-speed lap (probably safety car or Conserve). Open “Laps used” under a race to tick laps in or out before saving. A race keeps coming back until you save or untick it; “Not now” just hides the list. A race with an unknown driver or boost is held until you name it in the Sheet. Each saved race goes into that track's calibration log, and its median sets the track figure.</p></div>`;}
 function syncSaveCfg(){const c=SYNC.load();c.url=$("#sy_url").value.trim();c.key=$("#sy_key").value.trim();c.auto=$("#sy_auto").checked;SYNC.save(c);}
 async function syncRun(quiet){
   const msg=t=>{const m=$("#sy_msg");if(m)m.textContent=t;};
@@ -868,14 +876,14 @@ function syncApply(ids){
   const c=SYNC.load(),done=new Set(c.done||[]);let n=0;
   const held=new Set();
   for(const a of syncPending||[]){if(a.test){done.add(a.id);continue;}
-    if(a.problems.length&&!a.laps.length&&!/no clean/.test(a.problems[0])){held.add(a.id);continue;}
+    if(a.problems.length&&!a.laps.length&&!/no clean|all laps/.test(a.problems[0])){held.add(a.id);continue;}
     if(!ids.has(a.id)||!a.laps.length){done.add(a.id);continue;}
     const old=(S.tyreCal||{})[a.track]||{},dt=a.date||new Date().toLocaleDateString("en-CA");
     const ents=a.laps.map(l=>Object.assign({},l,{k:+l.k.toFixed(3),date:dt,src:"sheet",race:a.id}));
     const k=+a.k.toFixed(3),log=[...(old.log||[]),...ents].slice(-20);
     S.tyreCal=S.tyreCal||{};S.tyreCal[a.track]={k,date:dt,log};done.add(a.id);n++;
 }
-  c.held=[...held];c.done=[...done].slice(-300);SYNC.save(c);save();syncPending=null;toast(n?`Saved ${n} race${n>1?"s":""} to your tyre figures`:"Nothing saved");}
+  c.held=[...held];c.done=[...done].slice(-300);c.pend=[];SYNC.save(c);save();syncPending=null;toast(n?`Saved ${n} race${n>1?"s":""} to your tyre figures`:"Nothing saved");}
 function syncHooks(){
   if(!$("#syncp"))return;
   const ch=()=>syncSaveCfg();$("#sy_url").onchange=ch;$("#sy_key").onchange=ch;$("#sy_auto").onchange=ch;
@@ -883,7 +891,9 @@ function syncHooks(){
   if($("#sy_test"))$("#sy_test").onclick=async()=>{syncSaveCfg();const c=SYNC.load(),m=$("#sy_msg");try{const u=new URL(c.url);u.searchParams.set("key",c.key);u.searchParams.set("action","add_test");const o=await (await fetch(u.toString(),{redirect:"follow",cache:"no-store"})).json();if(!o.ok)throw new Error(o.error==="key"?"The secret code is wrong.":o.error);syncRun(false);}catch(e){m.textContent=e.message||"Couldn't reach the Sheet.";}};
   if($("#sy_clr"))$("#sy_clr").onclick=()=>{SYNC.save({});syncPending=null;backup();};
   if($("#sy_ok"))$("#sy_ok").onclick=()=>{const ids=new Set([...document.querySelectorAll("[data-sr]")].filter(x=>x.checked).map(x=>syncPending[+x.dataset.sr].id));syncApply(ids);backup();};
-  if($("#sy_no"))$("#sy_no").onclick=()=>{syncPending=null;backup();};phoneHooks();}
+  if($("#sy_no"))$("#sy_no").onclick=()=>{syncPending=null;backup();};
+  document.querySelectorAll("[data-sl]").forEach(el=>el.onchange=()=>{const[i,j]=el.dataset.sl.split(":").map(Number),a=syncPending[i];a.cand[j].off=!el.checked;if(el.checked)delete a.cand[j].why;syncRecount(a);backup();});
+  phoneHooks();}
 /* v23: tyre plans for the phone script, stored in the Sheet's TyreTable (format agreed with the script thread, SPEC v1.2) */
 const asc=x=>String(x||"").normalize("NFD").replace(/[\u0300-\u036f]/g,"").replace(/[,~|]/g," ").trim();
 const hkStamp=t=>new Date(t+HKT).toISOString().replace(/\D/g,"").slice(0,12);
@@ -925,6 +935,7 @@ function phonePanel(){const cfg=SYNC.load(),sel=new Set(planDrivers().map(c=>c.i
 function phoneHooks(){if(!$("#pp_go"))return;
   document.querySelectorAll("[data-pd]").forEach(el=>el.onchange=()=>{const c=SYNC.load();c.planDrv=[...document.querySelectorAll("[data-pd]")].filter(x=>x.checked).map(x=>x.dataset.pd);SYNC.save(c);});
   $("#pp_go").onclick=()=>{syncSaveCfg();phoneSave(false);};}
+{const c=SYNC.load();if(c.url&&!c.v24){c.last="";c.done=[];c.pend=[];c.v24=1;SYNC.save(c);}} // v24: v23 marked races read when listed; read the Sheet again from the start once (every race so far is a test race)
 if(boostRoll())setTimeout(()=>toast("This week's card boosts ended (Monday 4 pm), so they've been cleared"),900);
 if(SYNC.load().auto)setTimeout(()=>syncRun(true).then(()=>phoneSave(true)),1500);
 
