@@ -146,7 +146,7 @@ function load(){let s=null;try{s=JSON.parse(localStorage.getItem(KEY));}catch(e)
   else if(s.dataV<DATA_V){for(const[id,v]of Object.entries(SEED.cards))if(!st.cards[id])st.cards[id]=v;if(s.dataV<4&&SEED.patch4)for(const[id,v]of Object.entries(SEED.patch4))st.cards[id]=v;if(s.dataV<5&&SEED.patch5)for(const[id,v]of Object.entries(SEED.patch5))st.cards[id]=v;if(s.dataV<6&&SEED.patch6)for(const[id,v]of Object.entries(SEED.patch6))st.cards[id]=v;if(s.dataV<7&&SEED.patch7)for(const[id,v]of Object.entries(SEED.patch7))st.cards[id]=Object.assign({},st.cards[id]||{},v);if(s.dataV<8){if(SEED.patch8)for(const[id,v]of Object.entries(SEED.patch8))st.cards[id]=v;if(SEED.boosts8){st.boostOwned=st.boostOwned||{};for(const[n,v]of Object.entries(SEED.boosts8))st.boostOwned[n]=v;}const RN={"Self Control":"Self-Control","Eggcepton":"Eggception","Tune-In":"Tune-in","Espana2026":"Red Hot","Livewire Gold":"Livewire Plus","Livewire Bronze":"Livewire Lite"};for(const[a,b]of Object.entries(RN)){if(st.boostOwned&&st.boostOwned[a]!=null){if(st.boostOwned[b]==null)st.boostOwned[b]=st.boostOwned[a];delete st.boostOwned[a];}const tb=(st.tyreUi||{}).boost||{};for(const k in tb)if(tb[k]===a)tb[k]=b;if(st.tyreUi&&st.tyreUi.calBoost===a)st.tyreUi.calBoost=b;}}if(s.dataV<9){if(SEED.patch9)for(const[id,v]of Object.entries(SEED.patch9))st.cards[id]=v;if(SEED.boosted9){st.boosted=structuredClone(SEED.boosted9);st.weekOf="2026-12-02";}}if(s.dataV<10){for(const t of ["Madrid","Qatar"]){const c=(st.tyreCal||{})[t];if(c&&c.k){c.oldK=c.k;c.k=null;}}} /* v10: game changed Madrid/Qatar tyre ranges, so old calibrations no longer fit */st.dataV=DATA_V;} // add new cards; v4 = counts from the 12 Nov car screenshot
   return st;}
 function merge(a,b){for(const k in b){if(b[k]&&typeof b[k]==="object"&&!Array.isArray(b[k])&&a[k]&&typeof a[k]==="object")merge(a[k],b[k]);else a[k]=b[k];}return a;}
-function save(){try{localStorage.setItem(KEY,JSON.stringify(S));}catch(e){}}
+function save(){try{localStorage.setItem(KEY,JSON.stringify(S));}catch(e){}if(window.phoneReady)phoneKick();}
 const st=id=>S.cards[id]||{l:0,a:0};
 function setCard(id,l,a){const c=BY_ID[id];const cap=capOf(c);l=Math.max(0,Math.min(cap,l|0));a=Math.max(0,a|0);if(l===0&&a===0)delete S.cards[id];else S.cards[id]={l,a};save();}
 
@@ -846,6 +846,10 @@ async function syncFetch(){
   const maxId=all.reduce((m,r)=>String(r.id)>m?String(r.id):m,cfg.last||"");if(maxId!==(cfg.last||"")){const c2=SYNC.load();c2.last=maxId;SYNC.save(c2);}
   const done=new Set(cfg.done||[]),list=(o.races||[]).filter(r=>r&&r.id!=null&&!done.has(String(r.id))).sort((a,b)=>String(a.id).localeCompare(String(b.id))).map(analyseRace);
   const c3=SYNC.load();c3.pend=list.map(a=>a.id);SYNC.save(c3);
+  // v25: race length per track follows the latest Sheet race there (Pit Board's plans use it)
+  let lapCh=0;for(const r of (o.races||[]).slice().sort((a,b)=>String(a.id).localeCompare(String(b.id)))){const tr=syncTrack(r.track),n=Math.max(0,...(r.cars||[]).flatMap(c=>(c.laps||[]).map(l=>+l.lap||0)));
+    if(tr&&n>=3&&n<=20&&tyreLaps(tr)!==n){S.tyreUi=S.tyreUi||{};S.tyreUi.laps=S.tyreUi.laps||{};S.tyreUi.laps[tr]=n;lapCh++;}}
+  if(lapCh)save();
   return list;}
 function syncPanel(){
   const cfg=SYNC.load(),p=syncPending;
@@ -897,47 +901,59 @@ function syncHooks(){
 /* v23: tyre plans for the phone script, stored in the Sheet's TyreTable (format agreed with the script thread, SPEC v1.2) */
 const asc=x=>String(x||"").normalize("NFD").replace(/[\u0300-\u036f]/g,"").replace(/[,~|]/g," ").trim();
 const hkStamp=t=>new Date(t+HKT).toISOString().replace(/\D/g,"").slice(0,12);
-function planDrivers(){const c=SYNC.load(),ids=(c.planDrv&&c.planDrv.length?c.planDrv:((S.tyreUi||{}).drv||[]));
-  return [...new Set(ids)].map(id=>BY_ID[id]).filter(c=>c&&c.k==="d"&&owned(c));}
+function planDrivers(){return CARDS.filter(c=>c.k==="d"&&owned(c)&&((S.cards[c.id]||{}).l||0)>0);} // v25: every levelled driver (Edmund: sync all)
 function phonePeriods(now){const w=boostWin(now),nx=boostWin(w.to+1000),out=[];
   for(const v of [w,nx]){let ids=[];if(v.on){const k=winKeyOf(v),h=(S.boostHist||{})[k];ids=h?h:(k===S.boostWk?Object.keys(S.boosted||{}):[]);}
     out.push({from:v.from,to:v.to,on:v.on,ids});}
   return out;}
 function phoneTable(now){
   now=now||Date.now();const drv=planDrivers(),per=phonePeriods(now),tracks=Object.keys(TYRES).sort((a,b)=>a.localeCompare(b));
-  const lines=[`PB1,${hkStamp(now)},${PUSH_FULL}`],table={v:1,made:new Date(now).toISOString(),push_full:PUSH_FULL,periods:[]};
+  const lines=[`PB1,${hkStamp(now)},${PUSH_FULL}`],table={v:1,made:new Date(now).toISOString(),push_full:PUSH_FULL,periods:[]},memo=new Map();
+  const plansFor=(tr,laps,tm,wet)=>{const k=tr+"|"+laps+"|"+tm+"|"+wet;if(!memo.has(k))memo.set(k,tyrePlans(tr,laps,tm,wet));return memo.get(k);};
   for(const p of per){lines.push(`P,${hkStamp(p.from)},${hkStamp(p.to)}`);const P={from:new Date(p.from).toISOString(),to:new Date(p.to).toISOString(),boosted:p.ids.filter(id=>BY_ID[id]).map(id=>BY_ID[id].n),rows:[]};
     for(const tr of tracks)for(const wet of [false,true])for(const c of drv){
-      const b=tyreBoost(c),tm=tmAt(c,p.ids.includes(c.id))+boostTU(b),laps=tyreLaps(tr),ps=tyrePlans(tr,laps,tm,wet),x=ps[0]||ps.near[0];if(!x)continue;
+      const b=tyreBoost(c),tm=tmAt(c,p.ids.includes(c.id))+boostTU(b),laps=tyreLaps(tr),ps=plansFor(tr,laps,tm,wet),x=ps[0]||ps.near[0];if(!x)continue;
       const row=[asc(tr),wet?"W":"D",asc(c.n.split(" ").pop()),asc(c.g),b?asc(b.n):"-",laps,x.map(s=>s.c+s.n).join("-"),x.map(s=>Math.round(100-s.used)).join("."),x.near?"R":x.tight?"T":"F",x.map(s=>Math.min(100,Math.round(s.push*100))).join(".")];
       P.rows.push(row);lines.push(row.join(","));}
     table.periods.push(P);}
   return {table,compact:lines.join("~"),drv,per};}
+const PHONE_FMT=2; // 2 = PB2 (plans by total Tyre Mgmt; covers every boost), 1 = PB1 (one row per driver)
+function phoneTable2(now){ // PB2: B boost lines, D driver lines per period, R plan rows by total Tyre Mgmt
+  now=now||Date.now();const drv=planDrivers(),per=phonePeriods(now),tracks=Object.keys(TYRES).sort((a,b)=>a.localeCompare(b));
+  const tus=BOOSTS.filter(b=>boostTU(b)>0),maxTU=Math.max(0,...tus.map(boostTU));
+  const lines=[`PB2,${hkStamp(now)},${PUSH_FULL}`,...tus.map(b=>`B,${asc(b.n)},${boostTU(b)}`)];let lo=Infinity,hi=-Infinity;
+  for(const p of per){lines.push(`P,${hkStamp(p.from)},${hkStamp(p.to)}`);
+    for(const c of drv){const tm=tmAt(c,p.ids.includes(c.id));lo=Math.min(lo,tm);hi=Math.max(hi,tm+maxTU);lines.push(`D,${asc(c.n.split(" ").pop())},${asc(c.g)},${tm}`);}}
+  if(drv.length)for(const tr of tracks){const laps=tyreLaps(tr);for(const wet of [false,true])for(let tm=lo;tm<=hi;tm++){
+    const ps=tyrePlans(tr,laps,tm,wet),x=ps[0]||ps.near[0];if(!x)continue;
+    lines.push(["R",asc(tr),wet?"W":"D",tm,laps,x.map(s=>s.c+s.n).join("-"),x.map(s=>Math.round(100-s.used)).join("."),x.near?"R":x.tight?"T":"F",x.map(s=>Math.min(100,Math.round(s.push*100))).join(".")].join(","));}}
+  return {compact:lines.join("~"),drv,per};}
 async function phoneSave(quiet){
   const msg=t=>{const m=$("#pp_msg");if(m)m.textContent=t;};const cfg=SYNC.load();
   try{if(!cfg.url||!cfg.key)throw new Error("Enter the web link and secret code first.");
-    const {table,compact,drv}=phoneTable();if(!drv.length)throw new Error("Tick at least one driver.");
-    const hash=compact.replace(/^PB1,\d+/,"");if(quiet&&hash===cfg.planHash)return;
+    const {compact,drv}=PHONE_FMT===2?phoneTable2():phoneTable();if(!drv.length)throw new Error("No driver has a level set yet.");
+    const hash=compact.replace(/^PB\d,\d+/,"");if(quiet&&hash===cfg.planHash)return;
     msg("Saving…");let o;
-    try{const res=await fetch(cfg.url,{method:"POST",body:JSON.stringify({key:cfg.key,action:"set_tyre_table",table,compact}),redirect:"follow",cache:"no-store"});o=await res.json();}
+    try{const res=await fetch(cfg.url,{method:"POST",body:JSON.stringify({key:cfg.key,action:"set_tyre_table",table:null,compact}),redirect:"follow",cache:"no-store"});o=await res.json();}
     catch(e){throw new Error(location.protocol==="https:"&&!/github\.io$/.test(location.hostname)?"This copy of Pit Board can't reach Google Sheets. Use the website version.":"Couldn't reach the Sheet. Check the link and your connection.");}
-    if(!o||!o.ok)throw new Error(o&&o.error==="key"?"The secret code is wrong.":"The Sheet said: "+((o&&o.error)||"error"));
-    const c2=SYNC.load();c2.planHash=hash;c2.planSaved=new Date().toLocaleString();c2.planRows=table.periods.reduce((n,p)=>n+p.rows.length,0);SYNC.save(c2);
-    if(quiet)toast("Tyre plans for the phone updated");msg(`Saved ${c2.planRows} plans · ${c2.planSaved}`);}
-  catch(e){if(!quiet)msg(e.message);}}
-function phonePanel(){const cfg=SYNC.load(),sel=new Set(planDrivers().map(c=>c.id)),per=phonePeriods(Date.now());
-  const ds=CARDS.filter(c=>c.k==="d"&&owned(c)).sort((a,b)=>drvTM(b)-drvTM(a));
+    if(!o||!o.ok)throw new Error(o&&o.error==="key"?"The secret code is wrong.":"The Sheet said: "+((o&&o.error)||"error")+(compact.length>45000?" (the plan table may be too big for this version of the Sheet script)":""));
+    const c2=SYNC.load();c2.planHash=hash;c2.planSaved=new Date().toLocaleString();c2.planRows=compact.split("~").filter(x=>x&&!/^(PB\d|P|B|D),/.test(x)).length;c2.planDrvN=drv.length;delete c2.planErr;SYNC.save(c2);
+    msg(`Synced ${c2.planRows} plans for ${drv.length} drivers · ${c2.planSaved}`);}
+  catch(e){const c2=SYNC.load();c2.planErr=`${new Date().toLocaleString()}: ${e.message}`;SYNC.save(c2);msg("Sync failed: "+e.message);if(quiet)toast("Tyre plans didn't reach the Sheet — see Backup");}}
+let phoneTimer=null,phoneBusy=false;
+function phoneKick(delay){const c=SYNC.load();if(!c.url||!c.key)return;clearTimeout(phoneTimer);
+  phoneTimer=setTimeout(async()=>{if(phoneBusy){phoneKick(3000);return;}phoneBusy=true;try{await phoneSave(true);}finally{phoneBusy=false;}},delay==null?4000:delay);}
+function phoneAtBoundary(){const w=boostWin(Date.now()),ms=Math.min(w.to-Date.now()+5000,2**31-1);setTimeout(()=>{if(boostRoll()&&S.ui.tab==="weekly")weekly();phoneKick(0);phoneAtBoundary();},ms);} // re-sync when boosts start or end while Pit Board is open
+function phonePanel(){const cfg=SYNC.load(),per=phonePeriods(Date.now()),n=planDrivers().length;
   return `<h3 style="margin-top:14px">Tyre plans for the phone</h3>
-  <p class="muted" style="margin-top:0;font-size:12px">Saves the best dry and wet plan for every track to your Sheet, so the tyre monitor can show it when a race loads. Uses each driver's boost from the Tyres tab and this week's card boosts. Sends two periods: ${per.map(p=>`${p.on?"boosts":"no boosts"} until ${hkWhen(p.to)}`).join(", then ")}.</p>
-  <div style="max-height:150px;overflow:auto;border:1px solid var(--ln,#333);border-radius:8px;padding:6px">${ds.map(c=>`<label class="lbl" style="display:inline-block;margin:2px 10px 2px 0"><input type="checkbox" data-pd="${esc(c.id)}" ${sel.has(c.id)?"checked":""}> ${esc(c.n)} <span class="muted">${esc(c.r)}</span></label>`).join("")}</div>
-  <div class="flex" style="margin-top:8px"><button class="btn pri" id="pp_go">Save plans to Sheet</button><span id="pp_msg" class="muted">${cfg.planSaved?`Last saved ${esc(cfg.planSaved)}`:""}</span></div>
-  <p class="muted" style="font-size:11.5px">With “Check when Pit Board opens” ticked, plans are re-saved by themselves whenever they change, for example after Monday 4 pm when the boosts end.</p>`;}
+  <p class="muted" style="margin-top:0;font-size:12px">Pit Board keeps your Sheet up to date with the best dry and wet plan for every track and all ${n} drivers you've levelled, using each driver's boost from the Tyres tab and the card boosts of each period. It syncs by itself when Pit Board opens, after any change, and when boosts start or end. Periods sent: ${per.map(p=>`${p.on?"boosts":"no boosts"} until ${hkWhen(p.to)}`).join(", then ")}.</p>
+  <div class="flex"><button class="btn" id="pp_go">Sync now</button><span id="pp_msg" class="muted">${cfg.planErr?`<span style="color:#ff8a65">Last sync failed ${esc(cfg.planErr)}</span>`:cfg.planSaved?`Last synced ${esc(cfg.planSaved)} · ${cfg.planRows||"?"} plans${cfg.planDrvN?` for ${cfg.planDrvN} drivers`:""}`:"Not synced yet"}</span></div>`;}
 function phoneHooks(){if(!$("#pp_go"))return;
-  document.querySelectorAll("[data-pd]").forEach(el=>el.onchange=()=>{const c=SYNC.load();c.planDrv=[...document.querySelectorAll("[data-pd]")].filter(x=>x.checked).map(x=>x.dataset.pd);SYNC.save(c);});
-  $("#pp_go").onclick=()=>{syncSaveCfg();phoneSave(false);};}
+  $("#pp_go").onclick=()=>{syncSaveCfg();const c=SYNC.load();delete c.planHash;SYNC.save(c);phoneSave(false);};}
 {const c=SYNC.load();if(c.url&&!c.v24){c.last="";c.done=[];c.pend=[];c.v24=1;SYNC.save(c);}} // v24: v23 marked races read when listed; read the Sheet again from the start once (every race so far is a test race)
 if(boostRoll())setTimeout(()=>toast("This week's card boosts ended (Monday 4 pm), so they've been cleared"),900);
-if(SYNC.load().auto)setTimeout(()=>syncRun(true).then(()=>phoneSave(true)),1500);
+if(SYNC.load().auto)setTimeout(()=>syncRun(true),1500);
+window.phoneReady=true;phoneKick(2500);phoneAtBoundary(); // v25: plans sync by themselves (only when they changed)
 
 render();
 </script>
